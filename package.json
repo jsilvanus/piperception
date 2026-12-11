@@ -30,7 +30,8 @@
   },
   "files": [
     "dist",
-    "bin"
+    "bin",
+    "openapi.yaml"
   ],
   "pi": {
     "service": "piperception",

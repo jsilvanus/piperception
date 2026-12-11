@@ -1,0 +1,541 @@
+openapi: 3.1.0
+info:
+  title: PiPerception API
+  description: Person Detection Service with neural detection, ByteTrack tracking, and camera stream management
+  version: 0.1.0
+  contact:
+    name: Pi Ecosystem Team
+
+servers:
+  - url: http://localhost:3202
+    description: Local development server
+  - url: http://{host}:{port}
+    description: Configurable host and port
+    variables:
+      host:
+        default: localhost
+        description: Server hostname or IP
+      port:
+        default: "3202"
+        description: Server port
+
+tags:
+  - name: Health & Status
+    description: Service health and configuration endpoints
+  - name: Streams
+    description: Camera stream lifecycle and configuration
+  - name: Tracking
+    description: Person detection and ByteTrack tracking
+  - name: Feeds
+    description: MediaMTX RTSP feed management
+  - name: Telemetry
+    description: UDP telemetry and metrics
+  - name: Ingestion
+    description: Manual frame and detection ingestion
+  - name: Events
+    description: Real-time event streaming
+
+paths:
+  /health:
+    get:
+      tags: [Health & Status]
+      summary: Service health check
+      description: Returns service health including detector info, stream status, and camera metrics
+      responses:
+        "200":
+          description: Service is operational
+          content:
+            application/json:
+              schema:
+                type: object
+                properties:
+                  ok:
+                    type: boolean
+                  service:
+                    type: string
+                    example: piperception
+                  version:
+                    type: string
+                  status:
+                    type: string
+                    enum: [ok, degraded]
+                  detector:
+                    type: object
+                    properties:
+                      name:
+                        type: string
+                      reason:
+                        type: string
+                  settings:
+                    type: object
+                  picam:
+                    type: object
+                    nullable: true
+                  cameras:
+                    type: object
+                  frames:
+                    type: object
+                    nullable: true
+                  activeStreams:
+                    type: integer
+                  activeFeeds:
+                    type: integer
+                  pispaceConnected:
+                    type: boolean
+                  udpTelemetry:
+                    type: object
+                    nullable: true
+
+  /api/v1/settings:
+    get:
+      tags: [Health & Status]
+      summary: Get runtime settings
+      description: Returns current runtime settings including pauseWhileMoving
+      responses:
+        "200":
+          description: Runtime settings
+          content:
+            application/json:
+              schema:
+                type: object
+                properties:
+                  pauseWhileMoving:
+                    type: boolean
+    put:
+      tags: [Health & Status]
+      summary: Update runtime settings
+      description: Updates runtime settings such as pauseWhileMoving
+      requestBody:
+        required: false
+        content:
+          application/json:
+            schema:
+              type: object
+              properties:
+                pauseWhileMoving:
+                  type: boolean
+      responses:
+        "200":
+          description: Settings updated
+        "400":
+          description: Invalid settings
+
+  /api/v1/streams:
+    get:
+      tags: [Streams]
+      summary: List all camera streams
+      description: Returns all configured camera streams and their status
+      responses:
+        "200":
+          description: List of streams
+          content:
+            application/json:
+              schema:
+                type: array
+                items:
+                  type: object
+    post:
+      tags: [Streams]
+      summary: Configure camera stream
+      description: Adds or configures a new camera stream for detection
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              type: object
+              properties:
+                cameraId:
+                  type: string
+              required: [cameraId]
+      responses:
+        "200":
+          description: Stream configured
+          content:
+            application/json:
+              schema:
+                type: object
+                properties:
+                  ok:
+                    type: boolean
+                  stream:
+                    type: string
+                  running:
+                    type: boolean
+        "400":
+          description: Missing cameraId
+
+  /api/v1/streams/{cameraId}/start:
+    post:
+      tags: [Streams]
+      summary: Start camera stream
+      description: Starts person detection on a camera stream
+      parameters:
+        - name: cameraId
+          in: path
+          required: true
+          schema:
+            type: string
+      responses:
+        "200":
+          description: Stream started
+          content:
+            application/json:
+              schema:
+                type: object
+                properties:
+                  ok:
+                    type: boolean
+                  cameraId:
+                    type: string
+                  running:
+                    type: boolean
+        "404":
+          description: Stream not found or already running
+
+  /api/v1/streams/{cameraId}/stop:
+    post:
+      tags: [Streams]
+      summary: Stop camera stream
+      description: Stops person detection on a camera stream
+      parameters:
+        - name: cameraId
+          in: path
+          required: true
+          schema:
+            type: string
+      responses:
+        "200":
+          description: Stream stopped
+          content:
+            application/json:
+              schema:
+                type: object
+                properties:
+                  ok:
+                    type: boolean
+                  cameraId:
+                    type: string
+                  running:
+                    type: boolean
+        "404":
+          description: Stream not found or already stopped
+
+  /api/v1/streams/{cameraId}/path:
+    post:
+      tags: [Streams]
+      summary: Change simulation path
+      description: Sets the simulation path for simulation detector (altar, pulpit, lectern, choir, wander)
+      parameters:
+        - name: cameraId
+          in: path
+          required: true
+          schema:
+            type: string
+      requestBody:
+        required: false
+        content:
+          application/json:
+            schema:
+              type: object
+              properties:
+                path:
+                  type: string
+                  enum: [altar, pulpit, lectern, choir, wander]
+      responses:
+        "200":
+          description: Path updated
+          content:
+            application/json:
+              schema:
+                type: object
+                properties:
+                  ok:
+                    type: boolean
+                  cameraId:
+                    type: string
+                  path:
+                    type: string
+        "400":
+          description: Stream is not running simulation detector
+        "404":
+          description: Stream not found
+
+  /api/v1/tracks:
+    get:
+      tags: [Tracking]
+      summary: Get active tracked subjects
+      description: Returns all currently tracked persons across all cameras with ByteTrack identifiers
+      responses:
+        "200":
+          description: Active tracks by camera
+          content:
+            application/json:
+              schema:
+                type: object
+                additionalProperties:
+                  type: array
+
+  /api/v1/pusher:
+    get:
+      tags: [Telemetry]
+      summary: Get PiSpace Pusher telemetry
+      description: Returns telemetry statistics for PiSpace integration
+      responses:
+        "200":
+          description: Pusher statistics
+          content:
+            application/json:
+              schema:
+                type: object
+
+  /api/v1/feeds:
+    get:
+      tags: [Feeds]
+      summary: List all RTSP feeds
+      description: Returns all configured MediaMTX/RTSP feeds
+      responses:
+        "200":
+          description: List of feeds
+          content:
+            application/json:
+              schema:
+                type: array
+                items:
+                  type: object
+
+  /api/v1/feeds/setup:
+    post:
+      tags: [Feeds]
+      summary: Setup RTSP feeds
+      description: Setup single or multiple feed configurations
+      requestBody:
+        required: false
+        content:
+          application/json:
+            schema:
+              oneOf:
+                - type: object
+                  properties:
+                    cameraId:
+                      type: string
+                - type: array
+                  items:
+                    type: object
+      responses:
+        "200":
+          description: Feeds configured
+          content:
+            application/json:
+              schema:
+                type: object
+                properties:
+                  ok:
+                    type: boolean
+        "503":
+          description: FeedManager not initialized
+
+  /api/v1/feeds/{cameraId}/setup:
+    post:
+      tags: [Feeds]
+      summary: Setup single RTSP feed
+      description: Setup a feed configuration for a specific camera
+      parameters:
+        - name: cameraId
+          in: path
+          required: true
+          schema:
+            type: string
+      requestBody:
+        required: false
+        content:
+          application/json:
+            schema:
+              type: object
+      responses:
+        "200":
+          description: Feed configured
+          content:
+            application/json:
+              schema:
+                type: object
+                properties:
+                  ok:
+                    type: boolean
+        "503":
+          description: FeedManager not initialized
+
+  /api/v1/feeds/{cameraId}/start:
+    post:
+      tags: [Feeds]
+      summary: Start RTSP feed
+      description: Starts an RTSP feed for a camera
+      parameters:
+        - name: cameraId
+          in: path
+          required: true
+          schema:
+            type: string
+      responses:
+        "200":
+          description: Feed started
+          content:
+            application/json:
+              schema:
+                type: object
+                properties:
+                  ok:
+                    type: boolean
+                  cameraId:
+                    type: string
+                  running:
+                    type: boolean
+        "404":
+          description: Feed not found
+        "503":
+          description: FeedManager not initialized
+
+  /api/v1/feeds/{cameraId}/stop:
+    post:
+      tags: [Feeds]
+      summary: Stop RTSP feed
+      description: Stops an RTSP feed for a camera
+      parameters:
+        - name: cameraId
+          in: path
+          required: true
+          schema:
+            type: string
+      responses:
+        "200":
+          description: Feed stopped
+          content:
+            application/json:
+              schema:
+                type: object
+                properties:
+                  ok:
+                    type: boolean
+                  cameraId:
+                    type: string
+                  running:
+                    type: boolean
+        "404":
+          description: Feed not found
+        "503":
+          description: FeedManager not initialized
+
+  /api/v1/feeds/start:
+    post:
+      tags: [Feeds]
+      summary: Start all feeds
+      description: Starts all configured RTSP feeds
+      responses:
+        "200":
+          description: All feeds started
+          content:
+            application/json:
+              schema:
+                type: object
+                properties:
+                  ok:
+                    type: boolean
+        "503":
+          description: FeedManager not initialized
+
+  /api/v1/feeds/stop:
+    post:
+      tags: [Feeds]
+      summary: Stop all feeds
+      description: Stops all running RTSP feeds
+      responses:
+        "200":
+          description: All feeds stopped
+          content:
+            application/json:
+              schema:
+                type: object
+                properties:
+                  ok:
+                    type: boolean
+        "503":
+          description: FeedManager not initialized
+
+  /api/v1/telemetry/udp:
+    get:
+      tags: [Telemetry]
+      summary: Get UDP telemetry stats
+      description: Returns UDP telemetry publisher statistics
+      responses:
+        "200":
+          description: UDP telemetry statistics
+          content:
+            application/json:
+              schema:
+                type: object
+
+  /api/v1/cameras/{cameraId}/frame:
+    post:
+      tags: [Ingestion]
+      summary: Ingest manual frame
+      description: Manually ingest a frame for detection processing
+      parameters:
+        - name: cameraId
+          in: path
+          required: true
+          schema:
+            type: string
+      requestBody:
+        required: false
+        content:
+          application/json:
+            schema:
+              type: object
+              properties:
+                frameBase64:
+                  type: string
+                  description: JPEG frame encoded as base64
+                detections:
+                  type: array
+                  description: Pre-computed detections
+      responses:
+        "200":
+          description: Frame processed
+          content:
+            application/json:
+              schema:
+                type: object
+        "404":
+          description: Camera stream not found
+
+  /api/v1/events:
+    get:
+      tags: [Events]
+      summary: Real-time event stream
+      description: Server-sent event stream for real-time detection and tracking updates
+      responses:
+        "200":
+          description: Event stream opened
+          content:
+            text/event-stream: {}
+
+  /:
+    get:
+      tags: [Health & Status]
+      summary: Web UI dashboard
+      description: Interactive web UI console for monitoring detection and tracking
+      responses:
+        "200":
+          description: Dashboard HTML
+          content:
+            text/html: {}
+
+components:
+  schemas:
+    Error:
+      type: object
+      properties:
+        error:
+          type: string
+        ok:
+          type: boolean
