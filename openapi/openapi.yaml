@@ -1,0 +1,487 @@
+openapi: 3.1.0
+info:
+  title: PiPerception API
+  description: Real-time neural person detection, ByteTrack tracking, and 2D bounding box extraction service for PiSpace
+  version: 1.0.0
+  contact:
+    name: Pi Broadcast Ecosystem
+  license:
+    name: MIT
+servers:
+  - url: http://localhost:3202
+    description: Local development server
+  - url: http://{host}:{port}
+    variables:
+      host:
+        default: localhost
+      port:
+        default: "3202"
+paths:
+  /health:
+    get:
+      summary: Health check with service status
+      operationId: getHealth
+      tags:
+        - Health
+      responses:
+        "200":
+          description: Service health check response
+          content:
+            application/json:
+              schema:
+                type: object
+                properties:
+                  ok:
+                    type: boolean
+                  service:
+                    type: string
+                    example: piperception
+                  version:
+                    type: string
+                  status:
+                    type: string
+                    enum: ["ok", "degraded"]
+                  detector:
+                    type: object
+                    properties:
+                      name:
+                        type: string
+                      reason:
+                        type: string
+                  settings:
+                    type: object
+                  picam:
+                    type: object
+                    nullable: true
+                  cameras:
+                    type: object
+                  frames:
+                    type: object
+                    nullable: true
+                  activeStreams:
+                    type: integer
+                  activeFeeds:
+                    type: integer
+                  pispaceConnected:
+                    type: boolean
+                  udpTelemetry:
+                    type: object
+                    nullable: true
+
+  /api/v1/settings:
+    get:
+      summary: Get runtime settings
+      operationId: getSettings
+      tags:
+        - Settings
+      responses:
+        "200":
+          description: Current runtime settings
+          content:
+            application/json:
+              schema:
+                type: object
+                properties:
+                  pauseWhileMoving:
+                    type: boolean
+                    description: Treat moving cameras as unknown
+    put:
+      summary: Update runtime settings
+      operationId: updateSettings
+      tags:
+        - Settings
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              type: object
+              properties:
+                pauseWhileMoving:
+                  type: boolean
+      responses:
+        "200":
+          description: Settings updated
+        "400":
+          description: Invalid settings data
+
+  /api/v1/streams:
+    get:
+      summary: List all camera streams
+      operationId: listStreams
+      tags:
+        - Streams
+      responses:
+        "200":
+          description: List of configured streams
+          content:
+            application/json:
+              schema:
+                type: array
+                items:
+                  type: object
+                  properties:
+                    cameraId:
+                      type: string
+                    status:
+                      type: string
+                      enum: ["idle", "running", "degraded"]
+                    running:
+                      type: boolean
+                    detector:
+                      type: string
+                    trackCount:
+                      type: integer
+    post:
+      summary: Configure/add camera stream
+      operationId: addStream
+      tags:
+        - Streams
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              type: object
+              required:
+                - cameraId
+              properties:
+                cameraId:
+                  type: string
+                  description: Unique camera identifier
+                url:
+                  type: string
+                  format: uri
+                  description: RTSP or HTTP stream URL
+                presetId:
+                  type: string
+                detectionModel:
+                  type: string
+      responses:
+        "200":
+          description: Stream configured
+          content:
+            application/json:
+              schema:
+                type: object
+                properties:
+                  ok:
+                    type: boolean
+                  stream:
+                    type: string
+                  running:
+                    type: boolean
+        "400":
+          description: Missing or invalid cameraId
+
+  /api/v1/streams/{cameraId}/start:
+    post:
+      summary: Start camera stream processing
+      operationId: startStream
+      tags:
+        - Streams
+      parameters:
+        - name: cameraId
+          in: path
+          required: true
+          schema:
+            type: string
+      responses:
+        "200":
+          description: Stream started
+          content:
+            application/json:
+              schema:
+                type: object
+                properties:
+                  ok:
+                    type: boolean
+                  cameraId:
+                    type: string
+                  running:
+                    type: boolean
+        "404":
+          description: Stream not found or already running
+
+  /api/v1/streams/{cameraId}/stop:
+    post:
+      summary: Stop camera stream processing
+      operationId: stopStream
+      tags:
+        - Streams
+      parameters:
+        - name: cameraId
+          in: path
+          required: true
+          schema:
+            type: string
+      responses:
+        "200":
+          description: Stream stopped
+          content:
+            application/json:
+              schema:
+                type: object
+                properties:
+                  ok:
+                    type: boolean
+                  cameraId:
+                    type: string
+                  running:
+                    type: boolean
+        "404":
+          description: Stream not found or already stopped
+
+  /api/v1/streams/{cameraId}/path:
+    post:
+      summary: Change simulation path (for simulation detector only)
+      operationId: setSimulationPath
+      tags:
+        - Streams
+      parameters:
+        - name: cameraId
+          in: path
+          required: true
+          schema:
+            type: string
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              type: object
+              properties:
+                path:
+                  type: string
+                  enum: ["altar", "pulpit", "lectern", "choir", "wander"]
+      responses:
+        "200":
+          description: Simulation path set
+          content:
+            application/json:
+              schema:
+                type: object
+                properties:
+                  ok:
+                    type: boolean
+                  cameraId:
+                    type: string
+                  path:
+                    type: string
+        "400":
+          description: Stream is not using simulation detector
+        "404":
+          description: Stream not found
+
+  /api/v1/tracks:
+    get:
+      summary: Get active tracked subjects across all cameras
+      operationId: getTracks
+      tags:
+        - Tracking
+      responses:
+        "200":
+          description: Active tracks by camera
+          content:
+            application/json:
+              schema:
+                type: object
+                additionalProperties:
+                  type: array
+                  items:
+                    type: object
+                    properties:
+                      trackId:
+                        type: integer
+                      x:
+                        type: number
+                      y:
+                        type: number
+                      width:
+                        type: number
+                      height:
+                        type: number
+                      confidence:
+                        type: number
+
+  /api/v1/pusher:
+    get:
+      summary: Get PiSpace pusher telemetry
+      operationId: getPusherStats
+      tags:
+        - Telemetry
+      responses:
+        "200":
+          description: Pusher statistics
+          content:
+            application/json:
+              schema:
+                type: object
+                properties:
+                  connected:
+                    type: boolean
+                  eventsPublished:
+                    type: integer
+                  lastPublishedAt:
+                    type: string
+                    format: date-time
+                  errors:
+                    type: integer
+
+  /api/v1/feeds:
+    get:
+      summary: List MediaMTX/RTSP feeds
+      operationId: listFeeds
+      tags:
+        - Feeds
+      responses:
+        "200":
+          description: List of configured feeds
+          content:
+            application/json:
+              schema:
+                type: array
+                items:
+                  type: object
+                  properties:
+                    feedId:
+                      type: string
+                    status:
+                      type: string
+                      enum: ["idle", "active", "error"]
+                    url:
+                      type: string
+
+  /api/v1/feeds/setup:
+    post:
+      summary: Setup MediaMTX or RTSP feed
+      operationId: setupFeed
+      tags:
+        - Feeds
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              oneOf:
+                - type: object
+                  properties:
+                    feedId:
+                      type: string
+                    url:
+                      type: string
+                - type: array
+                  items:
+                    type: object
+                    properties:
+                      feedId:
+                        type: string
+                      url:
+                        type: string
+      responses:
+        "200":
+          description: Feed(s) configured
+        "400":
+          description: Invalid feed configuration
+        "503":
+          description: FeedManager not initialized
+
+  /api/v1/feeds/{feedId}/start:
+    post:
+      summary: Start RTSP feed
+      operationId: startFeed
+      tags:
+        - Feeds
+      parameters:
+        - name: feedId
+          in: path
+          required: true
+          schema:
+            type: string
+      responses:
+        "200":
+          description: Feed started
+        "404":
+          description: Feed not found
+
+  /api/v1/feeds/{feedId}/stop:
+    post:
+      summary: Stop RTSP feed
+      operationId: stopFeed
+      tags:
+        - Feeds
+      parameters:
+        - name: feedId
+          in: path
+          required: true
+          schema:
+            type: string
+      responses:
+        "200":
+          description: Feed stopped
+        "404":
+          description: Feed not found
+
+  /api/v1/frames:
+    post:
+      summary: Ingest manual frame for detection
+      operationId: ingestFrame
+      tags:
+        - Frames
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              type: object
+              properties:
+                cameraId:
+                  type: string
+                imageBase64:
+                  type: string
+                  format: byte
+                  description: Base64-encoded image data
+                timestamp:
+                  type: string
+                  format: date-time
+      responses:
+        "200":
+          description: Frame ingested for processing
+        "400":
+          description: Invalid frame data
+
+  /api/v1/events:
+    get:
+      summary: Stream events (Server-Sent Events)
+      operationId: streamEvents
+      tags:
+        - Events
+      responses:
+        "200":
+          description: Event stream opened
+          content:
+            text/event-stream:
+              schema:
+                type: string
+
+tags:
+  - name: Health
+    description: Service health and status
+  - name: Settings
+    description: Runtime settings management
+  - name: Streams
+    description: Camera stream lifecycle
+  - name: Tracking
+    description: Person tracking data
+  - name: Telemetry
+    description: Performance and connectivity telemetry
+  - name: Feeds
+    description: MediaMTX/RTSP feed management
+  - name: Frames
+    description: Manual frame ingestion
+  - name: Events
+    description: Real-time event streaming
+
+x-pi-port: 3202
+x-pi-service-type: http-service
+x-pi-generated-at: 2026-12-11T14:31:00Z
