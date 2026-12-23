@@ -1,3 +1,4 @@
+import { readAccessConfig } from './access.js';
 import type { AppConfig, CameraStreamConfig } from './types.js';
 
 export function loadConfig(): AppConfig {
@@ -71,6 +72,7 @@ export function loadConfig(): AppConfig {
   ];
 
   return {
+    access: readAccessConfig(process.env, 'PIPERCEPTION'),
     port,
     host,
     pispaceUrl,

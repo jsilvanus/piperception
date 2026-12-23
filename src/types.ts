@@ -111,6 +111,8 @@ export interface CameraStreamConfig {
 }
 
 export interface AppConfig {
+  /** Access levels (piecosystem docs/access-levels.md). Default: enforce off. */
+  access?: import('./access.js').AccessConfig | undefined;
   port: number;
   host: string;
   pispaceUrl: string;

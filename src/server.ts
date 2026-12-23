@@ -10,6 +10,7 @@ import type { DetectorInfo } from './detector/select.js';
 import type { CameraContextClient } from './context/camera-context-client.js';
 import type { FrameHub } from './ingest/frame-hub.js';
 import type { Frame } from './ingest/frame.js';
+import { decide, PUBLIC_ROUTES } from './access.js';
 
 export interface ServerExtras {
   detectorInfo?: DetectorInfo | undefined;
@@ -28,6 +29,24 @@ export function createServer(
   const app = fastify({ logger: false });
 
   app.register(cors, { origin: '*' });
+
+  // Access levels (piecosystem docs/access-levels.md). Default `off`: nothing is checked, as before.
+  const access = config.access ?? { mode: 'off' as const, keys: [] };
+  if (access.mode !== 'off') {
+    app.addHook('onRequest', async (req, reply) => {
+      if (req.method === 'OPTIONS') return;
+      const pattern = req.routeOptions?.url ?? req.url.split('?')[0] ?? req.url;
+      if (PUBLIC_ROUTES.has(`${req.method} ${pattern}`)) return;
+      const decision = decide(req.method, pattern, req.headers.authorization, access.keys);
+      if (decision.allowed) return;
+      if (access.mode === 'log') {
+        req.log.warn({ event: 'access_would_refuse', route: `${req.method} ${pattern}`, required: decision.required, presented: decision.presented ?? null });
+        return;
+      }
+      if (decision.status === 403) return reply.code(403).send({ error: 'Access level too low' });
+      return reply.code(401).send({ error: 'Missing or unknown access key' });
+    });
+  }
 
   // Health check
   app.get('/health', async () => {
