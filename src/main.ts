@@ -1,3 +1,5 @@
+import { realpathSync } from "node:fs";
+import { fileURLToPath } from "node:url";
 import { loadConfig } from './config.js';
 import { PiSpacePusher } from './sink/pispace-pusher.js';
 import { UdpTrackingPublisher } from './sink/udp-tracking-publisher.js';
@@ -141,6 +143,20 @@ export async function startPerceptionServer(): Promise<void> {
 }
 
 // If executed directly
-if (import.meta.url.endsWith(process.argv[1] ?? '')) {
+/**
+ * True when this file is the script that was run. Compares real paths, so a symlink
+ * such as ~/.local/bin/<name> -> this file still starts the CLI.
+ */
+function isMainModule(): boolean {
+  const arg = process.argv[1];
+  if (!arg) return false;
+  try {
+    return realpathSync(arg) === realpathSync(fileURLToPath(import.meta.url));
+  } catch {
+    return false;
+  }
+}
+
+if (isMainModule()) {
   startPerceptionServer();
 }
