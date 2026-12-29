@@ -77,7 +77,14 @@ export interface FeedConfig {
   simulationPath?: 'altar' | 'pulpit' | 'lectern' | 'choir' | 'wander' | undefined;
 }
 
-export type FeedStatus = 'stopped' | 'starting' | 'active' | 'error';
+/** waiting: the feed is on but nothing analyses it now (placement operator-pc and the PC cannot). */
+export type FeedStatus = 'stopped' | 'starting' | 'active' | 'waiting' | 'error';
+
+/** Where detection may run. operator-pc: never in this process. */
+export type Placement = 'operator-pc' | 'operator-pc-or-pi';
+export const PLACEMENTS: readonly Placement[] = ['operator-pc', 'operator-pc-or-pi'];
+
+export type WaitReason = 'pc-away' | 'pc-busy' | 'no-picture' | 'job-failed';
 
 export interface FeedState {
   config: FeedConfig;
@@ -94,8 +101,10 @@ export interface FeedState {
   remoteWorker?: string | null | undefined;
   remoteModel?: string | undefined;
   remoteInferenceMs?: number | undefined;
-  /** Why the last remote attempt failed (the camera is then on the local feed). */
+  /** Why the last remote attempt failed. */
   remoteError?: string | undefined;
+  /** Set while status is 'waiting'. */
+  waitReason?: WaitReason | undefined;
 }
 
 export interface CameraStreamConfig {
@@ -147,4 +156,7 @@ export interface AppConfig {
   remoteCheckMs?: number | undefined;
   localFps?: number | undefined;
   ortThreads?: number | undefined;
+  placement?: Placement | undefined;
+  /** Where the runtime settings are kept between restarts. */
+  settingsFile?: string | undefined;
 }

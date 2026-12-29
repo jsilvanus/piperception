@@ -137,6 +137,9 @@ paths:
                 properties:
                   pauseWhileMoving:
                     type: boolean
+                  placement:
+                    type: string
+                    enum: [operator-pc, operator-pc-or-pi]
 
     put:
       tags: [Health & Status]
@@ -152,6 +155,9 @@ paths:
               properties:
                 pauseWhileMoving:
                   type: boolean
+                placement:
+                  type: string
+                  enum: [operator-pc, operator-pc-or-pi]
       responses:
         "200":
           description: Settings updated
@@ -162,6 +168,9 @@ paths:
                 properties:
                   pauseWhileMoving:
                     type: boolean
+                  placement:
+                    type: string
+                    enum: [operator-pc, operator-pc-or-pi]
         "400":
           description: Invalid settings payload
           content:

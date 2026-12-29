@@ -9,6 +9,8 @@ import { createServer } from './server.js';
 import { FrameHub } from './ingest/frame-hub.js';
 import { CameraContextClient } from './context/camera-context-client.js';
 import { selectDetector } from './detector/select.js';
+import { LazyDetector } from './detector/lazy.js';
+import { readSettings } from './settings-store.js';
 
 export async function startPerceptionServer(): Promise<void> {
   const config = loadConfig();
@@ -40,15 +42,24 @@ export async function startPerceptionServer(): Promise<void> {
   streamManager.updateSettings({ pauseWhileMoving: config.pauseWhileMoving !== false });
 
   // Real cameras: YOLOX through onnxruntime when a model is configured, else the stub (reason in /health).
-  const { detector, info: detectorInfo } = await selectDetector({
-    modelPath: config.modelPath,
-    inputSize: config.modelInputSize,
-    channelOrder: config.modelChannelOrder,
-    executionProviders: config.ortProviders,
-    threads: config.ortThreads,
-  });
+  // Loaded only when this process may detect (placement operator-pc-or-pi).
+  let placement = readSettings(config.settingsFile ?? 'data/settings.json').placement ?? config.placement ?? 'operator-pc';
+  let feeds: FeedManager | undefined;
+  const detector = new LazyDetector(
+    () =>
+      selectDetector({
+        modelPath: config.modelPath,
+        inputSize: config.modelInputSize,
+        channelOrder: config.modelChannelOrder,
+        executionProviders: config.ortProviders,
+        threads: config.ortThreads,
+      }),
+    () => (feeds?.placement ?? placement) === 'operator-pc-or-pi'
+  );
   streamManager.setDefaultDetector(detector);
-  console.log(`Detector:        ${detectorInfo.name}${detectorInfo.reason ? ` (${detectorInfo.reason})` : ''}`);
+  if (placement === 'operator-pc-or-pi') await detector.ensure();
+  console.log(`Placement:       ${placement}`);
+  console.log(`Detector:        ${detector.info.name}${detector.info.reason ? ` (${detector.info.reason})` : ''}`);
 
   // Camera context from picam: stale, privacy blur, moving or frozen means "unknown".
   let contextClient: CameraContextClient | undefined;
@@ -80,6 +91,7 @@ export async function startPerceptionServer(): Promise<void> {
     requires: config.feedRequires,
     hub,
     localFps: config.localFps,
+    placement,
     remote: {
       mode: config.remoteDetect,
       model: config.remoteModel,
@@ -90,6 +102,7 @@ export async function startPerceptionServer(): Promise<void> {
       checkIntervalMs: config.remoteCheckMs,
     },
   });
+  feeds = feedManager;
   feedManager.on('feed:remote', (e: any) => {
     console.log(`[remote-detect] ${e.cameraId}: ${e.state}${e.error ? ` (${e.error}; retry in ${Math.round(e.retryInMs / 1000)} s)` : ''}`);
   });
@@ -112,7 +125,7 @@ export async function startPerceptionServer(): Promise<void> {
   }
 
   const app = createServer(streamManager, pusher, config, feedManager, udpPublisher, {
-    detectorInfo,
+    detectorInfo: detector.info,
     contextClient,
     hub,
   });
@@ -132,7 +145,7 @@ export async function startPerceptionServer(): Promise<void> {
     await feedManager.stopAll();
     contextClient?.stop();
     streamManager.stopAll();
-    await detector.close?.();
+    await detector.close();
     udpPublisher.close();
     await app.close();
     process.exit(0);
