@@ -11,6 +11,8 @@ import type { CameraContextClient } from './context/camera-context-client.js';
 import type { FrameHub } from './ingest/frame-hub.js';
 import type { Frame } from './ingest/frame.js';
 import { decide, PUBLIC_ROUTES } from './access.js';
+import { PLACEMENTS, type Placement } from './types.js';
+import { writeSettings } from './settings-store.js';
 
 export interface ServerExtras {
   detectorInfo?: DetectorInfo | undefined;
@@ -83,13 +85,28 @@ export function createServer(
   });
 
   // Runtime settings (pauseWhileMoving: treat a moving camera as unknown, default true)
-  app.get('/api/v1/settings', async () => streamManager.settings);
-  app.put<{ Body: { pauseWhileMoving?: unknown } }>('/api/v1/settings', async (req, reply) => {
+  // placement: where detection may run (kept across restarts). detectWorkerAvailable is read-only.
+  const settingsView = async () => ({
+    ...streamManager.settings,
+    ...(feedManager
+      ? { placement: feedManager.placement, detectWorkerAvailable: await feedManager.remoteAvailable() }
+      : {}),
+  });
+  app.get('/api/v1/settings', settingsView);
+  app.put<{ Body: { pauseWhileMoving?: unknown; placement?: unknown } }>('/api/v1/settings', async (req, reply) => {
     const body = req.body ?? {};
     if (body.pauseWhileMoving !== undefined && typeof body.pauseWhileMoving !== 'boolean') {
       return reply.code(400).send({ error: 'pauseWhileMoving must be a boolean' });
     }
-    return streamManager.updateSettings(body as { pauseWhileMoving?: boolean });
+    if (body.placement !== undefined && !PLACEMENTS.includes(body.placement as Placement)) {
+      return reply.code(400).send({ error: `placement must be one of ${PLACEMENTS.join(', ')}` });
+    }
+    streamManager.updateSettings(body as { pauseWhileMoving?: boolean });
+    if (body.placement !== undefined && feedManager) {
+      if (config.settingsFile) writeSettings(config.settingsFile, { placement: body.placement as Placement });
+      await feedManager.setPlacement(body.placement as Placement);
+    }
+    return settingsView();
   });
 
   // List all streams
@@ -160,7 +177,18 @@ export function createServer(
 
   // Feeds lifecycle (MediaMTX / RTSP / ff-fleet)
   app.get('/api/v1/feeds', async () => {
-    return feedManager ? feedManager.getAllFeeds() : [];
+    if (!feedManager) return [];
+    const streams = new Map(streamManager.getAllStreams().map((s) => [s.cameraId, s]));
+    return feedManager.getAllFeeds().map((feed) => {
+      const stream = streams.get(feed.config.cameraId);
+      const known = feed.status === 'active' && stream?.status === 'ok' && stream.running;
+      return {
+        ...feed,
+        // null: unknown, which is not the same as nobody.
+        people: known ? stream.trackCount : null,
+        unknownReasons: stream?.degradedReasons ?? [],
+      };
+    });
   });
 
   app.post<{ Body: FeedConfig | FeedConfig[] }>('/api/v1/feeds/setup', async (req, reply) => {
@@ -245,6 +273,10 @@ export function createServer(
     Body: { frameBase64?: string; detections?: any[] };
   }>('/api/v1/cameras/:cameraId/frame', async (req, reply) => {
     const { cameraId } = req.params;
+    const target = streamManager.getStream(cameraId);
+    if (feedManager?.placement === 'operator-pc' && target && target.config.sourceType !== 'simulation') {
+      return reply.code(409).send({ error: 'Detection runs on the operator PC only (placement operator-pc)' });
+    }
     let frame: Frame | undefined;
     if (req.body?.frameBase64) {
       // A posted frame is a JPEG; the detector reads its size from the file.

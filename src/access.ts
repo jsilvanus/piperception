@@ -111,8 +111,9 @@ export const ROUTE_LEVELS: Readonly<Record<string, AccessLevel>> = {
   "PUT /api/v1/settings": "setup",
   "POST /api/v1/feeds/setup": "setup",
   "POST /api/v1/feeds/:cameraId/setup": "setup",
-  "POST /api/v1/feeds/:cameraId/start": "setup",
-  "POST /api/v1/feeds/:cameraId/stop": "setup",
+  // Detection on or off for one camera, like a button on the camera card: operate
+  "POST /api/v1/feeds/:cameraId/start": "operate",
+  "POST /api/v1/feeds/:cameraId/stop": "operate",
   "POST /api/v1/feeds/start": "setup",
   "POST /api/v1/feeds/stop": "setup",
 

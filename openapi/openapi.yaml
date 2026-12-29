@@ -84,6 +84,9 @@ paths:
                 properties:
                   pauseWhileMoving:
                     type: boolean
+                  placement:
+                    type: string
+                    enum: [operator-pc, operator-pc-or-pi]
                     description: Treat moving cameras as unknown
     put:
       summary: Update runtime settings
@@ -99,6 +102,9 @@ paths:
               properties:
                 pauseWhileMoving:
                   type: boolean
+                placement:
+                  type: string
+                  enum: [operator-pc, operator-pc-or-pi]
       responses:
         "200":
           description: Settings updated

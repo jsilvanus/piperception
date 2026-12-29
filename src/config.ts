@@ -39,6 +39,9 @@ export function loadConfig(): AppConfig {
   // Local detection rate cap and threads: a Pi 4 keeps up with 2 cameras at 1 fps on 2 threads.
   const localFps = num(process.env.PERCEPTION_LOCAL_FPS) ?? 1;
   const ortThreads = int(process.env.PERCEPTION_ORT_THREADS);
+  // operator-pc (default): detection never runs in this process. A value saved through the API wins.
+  const placement = process.env.PERCEPTION_PLACEMENT === 'operator-pc-or-pi' ? 'operator-pc-or-pi' : 'operator-pc';
+  const settingsFile = process.env.PERCEPTION_SETTINGS_FILE || 'data/settings.json';
   const udpGatewayEnabled = process.env.UDP_GATEWAY_ENABLED !== 'false';
 
   // Default camera streams. PERCEPTION_SOURCE=mediamtx uses the real analysis streams, else simulation.
@@ -107,6 +110,8 @@ export function loadConfig(): AppConfig {
     remoteCheckMs,
     localFps,
     ortThreads,
+    placement,
+    settingsFile,
   };
 }
 

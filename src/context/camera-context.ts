@@ -14,7 +14,7 @@ export interface CameraContext {
 
 export type CameraHealthState = 'ok' | 'degraded' | 'frozen' | 'unknown';
 
-export type GateReason = 'no-context' | 'picam-unreachable' | 'stale' | 'privacy-blur' | 'moving' | 'frozen';
+export type GateReason = 'no-context' | 'picam-unreachable' | 'stale' | 'privacy-blur' | 'moving' | 'frozen' | 'no-detector';
 
 export interface GateResult {
   /** ok: frames may be analysed. unknown: nothing can be said about the picture (never "nothing seen"). */

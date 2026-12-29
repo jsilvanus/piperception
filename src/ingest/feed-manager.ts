@@ -1,6 +1,6 @@
 import { EventEmitter } from 'node:events';
 import { createFleet } from 'fffleet';
-import type { FeedConfig, FeedState } from '../types.js';
+import type { FeedConfig, FeedState, Placement, WaitReason } from '../types.js';
 import type { StreamManager } from '../stream/stream-manager.js';
 import { FrameHub } from './frame-hub.js';
 import { MjpegSplitter, RawFrameSplitter, type FrameFormat } from './frame.js';
@@ -73,12 +73,32 @@ export interface FeedManagerOptions {
   localFps?: number | undefined;
   /** For tests: clock. */
   now?: (() => number) | undefined;
+  /** operator-pc: detection never runs here; default operator-pc-or-pi (local fallback). */
+  placement?: Placement | undefined;
+  /** fffleet capability a detection job requires with placement operator-pc. */
+  pcCapability?: string | undefined;
+}
+
+/** A camera without a result for this long is unknown. */
+export const STALE_RESULT_MS = 5000;
+/** The operator PC is too busy when a window this long has fewer than one analysed frame a second. */
+export const BUSY_WINDOW_MS = 10_000;
+/** No result at all for this long: no picture. Longer than fffleet's 15 s heartbeat, which ends the job first. */
+export const NO_RESULT_MS = 20_000;
+/** Shortest wait before a busy PC is tried again. */
+export const BUSY_RETRY_MS = 60_000;
+
+interface RemoteHealth {
+  windowStartMs: number;
+  frames: number;
+  lastResultMs: number;
 }
 
 interface ActiveIngestJob {
   job: any;
   controller: AbortController;
   stopped: boolean;
+  health?: RemoteHealth | undefined;
 }
 
 export class FeedManager extends EventEmitter {
@@ -87,6 +107,9 @@ export class FeedManager extends EventEmitter {
   private remoteJobs = new Map<string, ActiveIngestJob>();
   private remoteState = new Map<string, RemoteState>();
   private remoteTimer: NodeJS.Timeout | null = null;
+  private healthTimer: NodeJS.Timeout | null = null;
+  private currentPlacement: Placement;
+  private readonly pcCapability: string;
   private capsCache: { atMs: number; available: boolean } | null = null;
   private readonly remote: Required<Omit<RemoteDetectOptions, 'workerPreference' | 'requires'>> &
     Pick<RemoteDetectOptions, 'workerPreference' | 'requires'>;
@@ -125,6 +148,8 @@ export class FeedManager extends EventEmitter {
     this.mediaMtxApiUrl = options.mediaMtxApiUrl ? options.mediaMtxApiUrl.replace(/\/+$/, '') : undefined;
     this.fffleetUrl = options.fffleetUrl;
     this.now = options.now ?? Date.now;
+    this.currentPlacement = options.placement ?? 'operator-pc-or-pi';
+    this.pcCapability = options.pcCapability ?? 'host:operator-pc';
     this.localFps = options.localFps && options.localFps > 0 ? options.localFps : undefined;
     const r = options.remote ?? {};
     this.remote = {
@@ -225,12 +250,51 @@ export class FeedManager extends EventEmitter {
     }
   }
 
+  get placement(): Placement {
+    return this.currentPlacement;
+  }
+
+  /** Moves the running feeds to where the new placement allows. */
+  async setPlacement(placement: Placement): Promise<void> {
+    if (placement === this.currentPlacement) return;
+    this.currentPlacement = placement;
+    this.remoteState.clear();
+    for (const [cameraId, feed] of this.feeds) {
+      if (feed.status === 'stopped' || feed.config.sourceType === 'simulation') continue;
+      // Restart: a running job may sit on another machine, and a local one may no longer be allowed.
+      await this.stopFeed(cameraId);
+      await this.startFeed(cameraId);
+    }
+  }
+
+  private get pcOnly(): boolean {
+    return this.currentPlacement === 'operator-pc';
+  }
+
+  /** The feed stays on, but nothing analyses it until a remote job runs again. */
+  private wait(cameraId: string, reason: WaitReason): void {
+    const feed = this.feeds.get(cameraId);
+    if (!feed || feed.status === 'stopped') return;
+    const changed = feed.status !== 'waiting' || feed.waitReason !== reason;
+    feed.status = 'waiting';
+    feed.waitReason = reason;
+    feed.detection = undefined;
+    feed.remoteJobId = undefined;
+    feed.remoteWorker = undefined;
+    feed.remoteInferenceMs = undefined;
+    void this.streamManager.markUnknown(cameraId);
+    if (changed) this.emit('feed:status', { cameraId, status: feed.status, reason });
+  }
+
   async startFeed(cameraId: string): Promise<boolean> {
     const feed = this.feeds.get(cameraId);
     if (!feed) return false;
     if (feed.status === 'active' || feed.status === 'starting') return true;
+    // Pressed again while waiting: try now, without the back-off.
+    if (feed.status === 'waiting') this.remoteState.delete(cameraId);
 
     feed.status = 'starting';
+    feed.waitReason = undefined;
     feed.lastError = undefined;
     this.emit('feed:status', { cameraId, status: feed.status });
 
@@ -252,6 +316,12 @@ export class FeedManager extends EventEmitter {
     if (await this.shouldTryRemote(cameraId)) {
       if (await this.startRemote(cameraId)) return true;
     }
+    // Stopped while we were trying.
+    if (this.feeds.get(cameraId)?.status !== 'starting') return false;
+    if (this.pcOnly) {
+      this.wait(cameraId, feed.waitReason ?? 'pc-away');
+      return true;
+    }
     return this.startLocal(cameraId);
   }
 
@@ -259,6 +329,7 @@ export class FeedManager extends EventEmitter {
   private async startLocal(cameraId: string): Promise<boolean> {
     const feed = this.feeds.get(cameraId);
     if (!feed) return false;
+    if (this.pcOnly) return false;
     if (this.activeJobs.has(cameraId)) return true;
     feed.detection = 'local';
     // MediaMTX / RTSP / RTMP ingestion as an fffleet stream job
@@ -361,7 +432,9 @@ export class FeedManager extends EventEmitter {
   private remoteFailed(cameraId: string, reason: string): void {
     const st = this.remoteState.get(cameraId) ?? { failures: 0, nextTryAtMs: 0 };
     st.failures++;
-    const wait = Math.min(this.remote.maxBackoffMs, this.remote.checkIntervalMs * 2 ** (st.failures - 1));
+    // With no fallback, keep looking at the normal interval: a job is only sent while a worker offers it.
+    const base = this.pcOnly ? this.remote.checkIntervalMs : this.remote.checkIntervalMs * 2 ** (st.failures - 1);
+    const wait = Math.min(this.remote.maxBackoffMs, base);
     st.nextTryAtMs = this.now() + wait;
     this.remoteState.set(cameraId, st);
     const feed = this.feeds.get(cameraId);
@@ -393,7 +466,7 @@ export class FeedManager extends EventEmitter {
       confThreshold: feed.config.confThreshold,
       nmsThreshold: feed.config.nmsThreshold,
       workerPreference: this.remote.workerPreference,
-      requires: this.remote.requires,
+      requires: this.pcOnly ? [...(this.remote.requires ?? []), this.pcCapability] : this.remote.requires,
     });
     try {
       const fleet = this.fleetFactory({ url: feed.config.fleetUrl ?? this.fffleetUrl, ...this.fleetAuth });
@@ -403,14 +476,21 @@ export class FeedManager extends EventEmitter {
       if (placed === undefined) {
         throw new Error(`no worker took the detection job within ${this.remote.placementTimeoutMs} ms`);
       }
-      if (active.stopped) return false;
-      const stdout = await job.stdout();
+      const stdout = active.stopped ? null : await job.stdout();
+      if (active.stopped || !stdout) {
+        // Stopped before the job existed: stopRemote could not cancel it.
+        await job.cancel?.().catch(() => undefined);
+        return false;
+      }
       feed.detection = 'remote';
       feed.remoteJobId = job.id;
       feed.remoteWorker = job.workerId ?? job.snapshot?.workerId ?? null;
       feed.remoteError = undefined;
       feed.status = 'active';
+      feed.waitReason = undefined;
       this.remoteState.delete(cameraId);
+      active.health = { windowStartMs: 0, frames: 0, lastResultMs: this.now() };
+      this.ensureHealthWatch();
       this.emit('feed:remote', { cameraId, state: 'running', jobId: job.id });
       this.emit('feed:status', { cameraId, status: feed.status, jobId: job.id, detection: 'remote' });
       await this.stopLocal(cameraId);
@@ -439,6 +519,12 @@ export class FeedManager extends EventEmitter {
             continue;
           }
           const now = this.now();
+          const health = active.health;
+          if (health) {
+            if (health.windowStartMs === 0) health.windowStartMs = now;
+            health.frames++;
+            health.lastResultMs = now;
+          }
           if (feed) {
             feed.framesIngested++;
             feed.lastFrameAtMs = now;
@@ -460,8 +546,53 @@ export class FeedManager extends EventEmitter {
       feed.remoteJobId = undefined;
       feed.remoteWorker = undefined;
     }
+    if (this.pcOnly) {
+      // A worker that is still there means the job itself failed (e.g. no stream to read).
+      this.wait(cameraId, (await this.remoteAvailable()) ? 'job-failed' : 'pc-away');
+      return;
+    }
     // Fall back to the local feed straight away.
     if (feed && feed.status !== 'stopped') await this.startLocal(cameraId);
+  }
+
+  private ensureHealthWatch(): void {
+    if (this.healthTimer) return;
+    this.healthTimer = setInterval(() => void this.checkHealth(), 1000);
+    this.healthTimer.unref?.();
+  }
+
+  /**
+   * One pass over the running remote jobs (public for tests): a camera without a recent result is unknown,
+   * and with placement operator-pc a job that is too slow or silent is cancelled.
+   */
+  async checkHealth(): Promise<void> {
+    const now = this.now();
+    for (const [cameraId, active] of this.remoteJobs) {
+      const health = active.health;
+      const feed = this.feeds.get(cameraId);
+      if (!health || !feed) continue;
+      const silentMs = now - health.lastResultMs;
+      if (silentMs >= STALE_RESULT_MS) await this.streamManager.markUnknown(cameraId);
+      if (!this.pcOnly) continue;
+      let reason: WaitReason | null = silentMs >= NO_RESULT_MS ? 'no-picture' : null;
+      if (!reason && health.windowStartMs > 0 && now - health.windowStartMs >= BUSY_WINDOW_MS) {
+        const perSecond = (health.frames * 1000) / (now - health.windowStartMs);
+        // Some frames but too few is a slow PC; none at all is left to the silence rule above.
+        if (silentMs < STALE_RESULT_MS && perSecond < Math.min(1, (feed.config.fps ?? DEFAULT_FEED_FPS) / 2)) {
+          reason = 'pc-busy';
+        }
+        health.windowStartMs = now;
+        health.frames = 0;
+      }
+      if (!reason) continue;
+      await this.stopRemote(cameraId);
+      this.remoteFailed(cameraId, reason === 'pc-busy' ? 'the operator PC is too busy' : 'no result from the operator PC');
+      if (reason === 'pc-busy') {
+        const st = this.remoteState.get(cameraId)!;
+        st.nextTryAtMs = Math.max(st.nextTryAtMs, now + BUSY_RETRY_MS);
+      }
+      this.wait(cameraId, reason);
+    }
   }
 
   private async stopLocal(cameraId: string): Promise<void> {
@@ -496,8 +627,11 @@ export class FeedManager extends EventEmitter {
   /** One pass of the remote watch (public for tests). */
   async checkRemote(): Promise<void> {
     for (const [cameraId, feed] of this.feeds) {
-      if (feed.status !== 'active' || feed.detection === 'remote' || this.remoteJobs.has(cameraId)) continue;
+      if (feed.status !== 'active' && feed.status !== 'waiting') continue;
+      if (feed.detection === 'remote' || this.remoteJobs.has(cameraId)) continue;
       if (await this.shouldTryRemote(cameraId)) await this.startRemote(cameraId);
+      // No worker at all now: say that, whatever the last job ended with.
+      else if (feed.status === 'waiting' && !(await this.remoteAvailable())) this.wait(cameraId, 'pc-away');
     }
   }
 
@@ -565,7 +699,9 @@ export class FeedManager extends EventEmitter {
     const feed = this.feeds.get(cameraId);
     if (!feed) return false;
 
+    const wasOn = feed.status !== 'stopped';
     feed.status = 'stopped';
+    feed.waitReason = undefined;
     await this.stopRemote(cameraId);
     await this.stopLocal(cameraId);
     feed.detection = undefined;
@@ -574,6 +710,8 @@ export class FeedManager extends EventEmitter {
 
     if (feed.config.sourceType === 'simulation') {
       this.streamManager.stopStream(cameraId);
+    } else if (wasOn) {
+      await this.streamManager.markUnknown(cameraId);
     }
 
     feed.status = 'stopped';
@@ -594,6 +732,8 @@ export class FeedManager extends EventEmitter {
   async stopAll(): Promise<void> {
     if (this.remoteTimer) clearInterval(this.remoteTimer);
     this.remoteTimer = null;
+    if (this.healthTimer) clearInterval(this.healthTimer);
+    this.healthTimer = null;
     for (const id of this.feeds.keys()) {
       await this.stopFeed(id);
     }

@@ -305,6 +305,33 @@ export class StreamManager extends EventEmitter {
     return event;
   }
 
+  /**
+   * Nothing analyses this camera now: its tracks are unknown, not "nobody". Sent on to PiSpace and the
+   * tracking packet once; the next analysed frame makes the camera ok again.
+   */
+  async markUnknown(cameraId: string): Promise<void> {
+    const stream = this.streams.get(cameraId);
+    if (!stream || stream.degradedReasons.includes('no-detector')) return;
+    const now = Date.now();
+    stream.tracker.reset();
+    stream.trackerResets++;
+    stream.status = 'degraded';
+    stream.degradedReasons = ['no-detector'];
+    stream.activeTracks = [];
+    this.emit('detection', {
+      cameraId,
+      timestamp: new Date(now).toISOString(),
+      frameIndex: stream.frameIndex,
+      processingTimeMs: 0,
+      status: stream.status,
+      reasons: stream.degradedReasons,
+      presetId: stream.presetId,
+      objects: [],
+    } satisfies CameraFrameDetection);
+    this.udpPublisher?.sendTracks(cameraId, [], now, TRACKING_FLAG_DEGRADED);
+    await this.maybePush(stream, [], now);
+  }
+
   /** Tracks go to PiSpace on every frame; an empty or degraded state when it changes and then every 2 s. */
   private async maybePush(stream: CameraStreamState, tracks: TrackedSubject[], now: number): Promise<void> {
     if (!this.autoPush || !this.pusher) return;
